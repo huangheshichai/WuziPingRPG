@@ -1,104 +1,126 @@
 import {buildOverview} from './overview.js';
 import {PYTHON_LABS, normalizeLabProgress} from './python-lab.js';
-import {nowInfo} from './schedule.js';
+import {coursesOnDay, DAYS, fmtMin, nowInfo, PERIODS} from './schedule.js';
+import {daysUntil} from './exams.js';
+import {recentMeta} from './recents.js';
 import {renderWeekBoard} from './weekboard.js';
 
-export function renderStudyDesk(container, {state, openMode, runStudyAction, labProgress, openLab, weekboard}) {
-  const summary = buildOverview(state, Date.now());
-  const doc = container.ownerDocument;
-  function element(tag, className, text) {
-    const node = doc.createElement(tag);
-    node.className = className;
-    if (text != null) node.textContent = text;
+const QUICK_TOOLS = [
+  ['lecture','课','上课','teal'],['medquiz','题','刷题','violet'],
+  ['cards','卡','记忆卡片','amber'],['focus','专','专注','rose'],
+  ['scan','扫','扫描','mint'],['notepad','记','记事','slate'],
+  ['python','</>','代码','slate'],['assistant','AI','材料助手','teal']
+];
+
+function followingLesson(schedule, now) {
+  for (let offset=0;offset<8;offset++) {
+    const day=new Date(now);
+    day.setDate(day.getDate()+offset);
+    const info=nowInfo(day,schedule.termStart);
+    for (const course of coursesOnDay(schedule,info.day,info.week)) {
+      const [start]=PERIODS[course.start-1];
+      const end=PERIODS[course.start+course.len-2][1];
+      if (!offset && end<=info.minutes) continue;
+      const minutes=start-info.minutes;
+      const timeUntil=minutes<60 ? minutes+' 分钟后'
+        : Math.floor(minutes/60)+' 小时'+(minutes%60?' '+minutes%60+' 分钟':'')+'后';
+      const when=offset ? (offset===1?'明天':DAYS[info.day-1]) : minutes<=0?'上课中':timeUntil;
+      return {course,time:fmtMin(start),detail:[course.place,when].filter(Boolean).join(' · ')};
+    }
+  }
+  return null;
+}
+
+export function renderStudyDesk(container, options) {
+  const {state,openMode,openCourse,openReview,review,openAssistant,resume,openRecent,openCatalog,labProgress,openLab,weekboard}=options;
+  const now=new Date();
+  const summary=buildOverview(state,now.getTime());
+  const doc=container.ownerDocument;
+  function el(tag,name,value) {
+    const node=doc.createElement(tag);
+    if (name) node.className=name;
+    if (value!=null) node.textContent=value;
     return node;
   }
-  function row(title, detail, onClick) {
-    const button = element('button', 'desk-row');
-    button.type = 'button';
-    const icon = element('span', 'desk-mark', '›');
-    icon.setAttribute('aria-hidden', 'true');
-    const copy = element('span', 'desk-row-copy');
-    copy.append(element('strong', 'desk-row-title', title));
-    if (detail) copy.append(element('small', 'desk-row-meta', detail));
-    button.append(copy, icon);
-    button.addEventListener('click', onClick);
-    return button;
+  function row(title,meta,action,{time='',kind='',id=''}={}) {
+    const node=el('button','today-row'+(kind?' today-'+kind:''));
+    node.type='button';
+    if (id) node.id=id;
+    const copy=el('span','today-copy');
+    copy.append(el('strong','',title));
+    if (meta) copy.append(el('small','',meta));
+    if (time) node.append(el('span','today-row-time',time));
+    const mark=el('span','today-chevron','›');
+    mark.setAttribute('aria-hidden','true');
+    node.append(copy,mark);
+    node.onclick=action;
+    return node;
   }
-  function section(title, rows) {
-    const box = element('section', 'desk-section');
-    const header = element('h3', 'desk-section-head', title);
-    const list = element('div', 'desk-list');
-    list.append(...rows);
-    box.append(header, list);
-    return box;
+  function section(title,...nodes) {
+    const group=el('section','today-section');
+    group.append(el('h2','today-section-title',title),...nodes);
+    return group;
   }
 
-  const [primary, ...upNext] = summary.plan;
-  const now=new Date();
-  const week=nowInfo(now,(state.schedule&&state.schedule.termStart)||'').week;
-  const dateBox=element('section','home-date');
-  dateBox.append(
-    element('strong','',(now.getMonth()+1)+'月'+now.getDate()+'日 '+['日','一','二','三','四','五','六'][now.getDay()]),
-    element('span','','第'+week+'周'+(summary.exams&&summary.exams[0]?' · 距最近 DDL '+summary.exams[0].days+' 天':''))
-  );
-  const overview=element('section','home-overview');
-  const metrics=[
-    [summary.tasks?.coursesToday||0,'节课'],
-    [summary.exams?.length||0,'个 DDL'],
-    [summary.todayStudy?.focus||0,'分钟专注']
-  ];
-  for(const [value,label] of metrics){
-    const item=element('div','home-overview-item');
-    item.append(element('b','',String(value)),element('span','',label));
-    overview.append(item);
-  }
-  const feature = element('section', 'desk-feature');
-  const title = primary?.id === 'seed' ? '今日练习' : (primary?.title || '今天没有待办');
-  feature.append(element('h3', 'desk-section-head', '接下来'),element('h2', 'desk-title', title));
-  if (primary && primary.id !== 'seed') feature.append(element('p', 'desk-detail', primary.reason));
-  const start = element('button', 'desk-primary', primary ? primary.cta : '查看学习记录');
-  start.type = 'button';
-  start.addEventListener('click', () => primary ? runStudyAction(primary) : openMode('overview'));
-  feature.append(start);
-  for(const action of upNext)feature.append(row(action.title,action.reason,()=>runStudyAction(action)));
+  const heading=el('section','today-heading');
+  const info=nowInfo(now,state.schedule.termStart);
+  const date=el('h1','today-date',(now.getMonth()+1)+'月'+now.getDate()+'日');
+  const weekday='星期'+['日','一','二','三','四','五','六'][now.getDay()];
+  heading.append(date,el('p','today-date-meta',weekday+(state.schedule.termStart?' · 第 '+info.week+' 教学周':'')));
+  const todayDdl=state.exams.exams.filter(exam=>daysUntil(exam.date,now.getTime())===0).length;
+  const metrics=el('div','today-metrics');
+  metrics.append(el('span','today-metric mint',summary.tasks.coursesToday+' 节课'),
+    el('span','today-metric amber',todayDdl+' 个今日截止'),
+    el('span','today-metric violet','专注 '+summary.todayStudy.focus+' 段'));
+  heading.append(metrics);
 
-  const today = summary.todayStudy;
-  const progress = [
-    row('记忆卡片', summary.cards.total
-      ? `${summary.cards.due} 张到期 · 今天已复习 ${today.cards} 张` : '0 张', () => openMode('cards')),
-    row('错题本', summary.mistakes.total
-      ? `${summary.tasks.mistakesOpen} 道待巩固 · 已掌握 ${summary.mistakes.mastered} 道` : '0 道', () => openMode('mistakes')),
-    row('学习记录', `今天答了 ${today.quiz} 题 · 完成 ${today.focus} 段专注`, () => openMode('overview')),
-  ];
-  const modules = [
-    (()=>{const review=row('今日复习 · 即将上线',summary.cards.due?summary.cards.due+' 张卡片到期 · 当前先进入记忆卡片':'完整复习包将在后续版本开放',()=>openMode('cards'));review.disabled=true;review.setAttribute('aria-disabled','true');return review;})(),
-    row('课堂笔记', '录音、笔记和 PPT', () => openMode('lecture')),
-    row('医学刷题', '基础医学 8 科', () => openMode('medquiz')),
-    row('专注计时', '', () => openMode('focus')),
-  ];
-  const sections = [dateBox,overview,feature];
-  if(weekboard)sections.push(renderWeekBoard(container,weekboard));
-  let labBook=null;
+  const lesson=followingLesson(state.schedule,now);
+  const deadline=summary.exams[0];
+  const tasks=[];
+  if (lesson) tasks.push(row(lesson.course.name,lesson.detail,()=>openCourse(lesson.course),{time:lesson.time,kind:'lesson'}));
+  if (deadline) tasks.push(row(deadline.name,deadline.days===0?'今天截止':deadline.days+' 天后截止',()=>openMode('exams'),{kind:'deadline'}));
+  const reviewDetail=review.total
+    ? review.cards+' 张卡片 · '+review.questions+' 道题'
+    : summary.todayStudy.cards ? '暂无到期项 · 已复习 '+summary.todayStudy.cards+' 张' : '暂无到期项';
+  tasks.push(row('今日复习',reviewDetail,openReview,{id:'todayReview',kind:'review'}));
+  if (!lesson&&!deadline) tasks.push(row('添加课程','设置学期和每周课程',()=>openMode('schedule'),{kind:'lesson'}));
+  const main=el('div','today-main');
+  main.append(section('接下来',...tasks));
+
+  if (weekboard) {
+    const board=renderWeekBoard(container,weekboard);
+    board.classList.add('today-weekboard');
+    main.append(board);
+  }
+  if (resume) main.append(section('接着做', row(resume.title,recentMeta(resume),()=>openRecent(resume),{kind:'resume'})));
+
+  const grid=el('div','today-tools');
+  for (const [mode,mark,label,tone] of QUICK_TOOLS) {
+    const button=el('button','today-tool');
+    button.type='button';
+    const glyph=el('span','today-tool-mark '+tone,mark);
+    glyph.setAttribute('aria-hidden','true');
+    button.append(glyph,el('span','',label));
+    button.onclick=mode==='assistant'?openAssistant:()=>openMode(mode);
+    grid.append(button);
+  }
+  main.append(section('常用',grid),row('全部工具','',openCatalog,{kind:'catalog'}));
+
   if (openLab) {
-    const labs = normalizeLabProgress(labProgress);
-    const ran = Object.values(labs).filter(entry => entry.hasRun).length;
-    const book = element('details', 'desk-section desk-lab-book');
-    book.dataset.pythonLabs = '';
-    const heading = element('summary', 'desk-section-head', 'Python 实验册');
-    heading.append(element('span', 'desk-lab-count', `已运行 ${ran} / ${PYTHON_LABS.length}`));
-    const list = element('div', 'desk-list');
+    const labs=normalizeLabProgress(labProgress);
+    const ran=Object.values(labs).filter(entry=>entry.hasRun).length;
+    const book=el('details','today-section desk-lab-book');
+    book.dataset.pythonLabs='';
+    const title=el('summary','today-section-title','Python 实验册');
+    title.append(el('span','desk-lab-count',`已运行 ${ran} / ${PYTHON_LABS.length}`));
+    book.append(title);
     for (const lab of PYTHON_LABS) {
-      const entry = labs[lab.id];
-      const status = entry?.hasRun ? '已运行' : entry ? '进行中' : '未开始';
-      const button = row(lab.title, status, () => openLab(lab.id));
-      button.dataset.labId = lab.id;
-      list.append(button);
+      const entry=labs[lab.id];
+      const button=row(lab.title,entry?.hasRun?'已运行':entry?'进行中':'未开始',()=>openLab(lab.id));
+      button.dataset.labId=lab.id;
+      book.append(button);
     }
-    book.append(heading, list);
-    labBook=book;
+    main.append(book);
   }
-  sections.push(section('接着做', progress));
-  sections.push(section('常用', modules));
-  if(labBook)sections.push(labBook);
-  container.replaceChildren(...sections);
+  container.replaceChildren(heading,main);
 }

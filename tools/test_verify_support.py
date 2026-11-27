@@ -136,7 +136,7 @@ class Entrypoints(unittest.TestCase):
         studio_readme = (ROOT / "studio" / "README.md").read_text(encoding="utf-8")
         index = (ROOT / "studio" / "web" / "src" / "index.html").read_text(encoding="utf-8")
         self.assertIn(
-            f"当前源码版本：游戏 **{game.version_name}**，天工 **{studio.version_name}**（versionCode {studio.version_code}）",
+            f"当前源码版本为游戏 **{game.version_name}** 和天工 **{studio.version_name}**（versionCode {studio.version_code}）",
             readme,
         )
         self.assertIn(

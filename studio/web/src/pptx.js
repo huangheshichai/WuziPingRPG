@@ -438,6 +438,7 @@ async function renderSlide(ctx,zip,path,width,height,scale,theme){
   for(const node of kids(spTree)){
     await drawNode(ctx,zip,node,relMap,baseDir,transform,theme,placeholders);
   }
+  return doc;
 }
 function slideNumber(path){
   const m=/slide(\d+)\.xml$/i.exec(path||'');
@@ -445,7 +446,7 @@ function slideNumber(path){
 }
 /** 把 .pptx 渲染成 JPEG dataURL 列表。
  * @param buffer ArrayBuffer/Uint8Array 整个 pptx 文件内容
- * @returns {Promise<{images:string[],width:number,height:number,name:string}>} */
+ * @returns {Promise<{images:string[],texts:string[],width:number,height:number}>} */
 export async function renderPptx(buffer,opts={}){
   const bytes=buffer instanceof Uint8Array?buffer:new Uint8Array(buffer);
   if(bytes.length<4)throw new Error('文件为空');
@@ -485,17 +486,20 @@ export async function renderPptx(buffer,opts={}){
   const canvas=document.createElement('canvas');
   canvas.width=width;canvas.height=height;
   const ctx=canvas.getContext('2d');
-  const images=[];
+  const images=[],texts=[];
   const warnings=[];
   for(const path of valid){
     try{
-      await renderSlide(ctx,zip,path,width,height,scale,theme);
-      images.push(canvas.toDataURL('image/jpeg',opts.quality||0.8));
+      const xml=await renderSlide(ctx,zip,path,width,height,scale,theme);
+      const image=canvas.toDataURL('image/jpeg',opts.quality||0.8);
+      const paragraphs=findAll(xml,'p').map(p=>findAll(p,'t').map(run=>run.textContent||'').join(''));
+      images.push(image);
+      texts.push(paragraphs.filter(Boolean).join('\n').slice(0,2400));
     }catch(e){
       warnings.push('第'+(valid.indexOf(path)+1)+'页：'+((e&&e.message)||String(e)));
       /* 单页损坏跳过，不影响其余页 */
     }
   }
   if(!images.length)throw new Error('所有页面都渲染失败'+(warnings.length?'（'+warnings[0]+'）':''));
-  return {images,warnings,width,height};
+  return {images,texts,warnings,width,height};
 }

@@ -14,7 +14,8 @@ export function defaultUi(){
     timetableOpen:false,
     aiHandle:{yRatio:0.43},
     homeSettings:{...DEFAULT_HOME_SETTINGS},
-    recentMode:'time'
+    recentMode:'time',
+    lectureCourseId:''
   };
 }
 
@@ -43,6 +44,7 @@ export function sanitizeUi(raw){
       yRatio:ratio(handle.yRatio,base.aiHandle.yRatio)
     },
     homeSettings,
-    recentMode:['time','source','format'].includes(value.recentMode)?value.recentMode:'time'
+    recentMode:['time','source','format'].includes(value.recentMode)?value.recentMode:'time',
+    lectureCourseId:typeof value.lectureCourseId==='string'?value.lectureCourseId.slice(0,48):''
   };
 }

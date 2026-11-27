@@ -12,7 +12,7 @@ import {renderPptx} from './pptx.js';
 import {demoireCanvas,demoireSanitize} from './demoire.js';
 import {initMediaStore,putMedia,resolveMedia,releaseMedia,deleteMedia,collectMedia,mediaUrl,mediaMessage,mediaNative,beginAudio} from './media-store.js';
 
-const NOTES_PATH='课堂笔记.md';
+import {LECTURE_NOTE as NOTES_PATH,studyMediaKey} from './study-materials.js';
 const MAX_SLIDES=50,SLIDE_MAX_W=1024,SLIDE_QUALITY=0.8;
 const CHECKPOINT_MS=15000;      // 录音检查点：音频本身已经在写文件，这里只刷新时长/波形
 const WORKSPACE_LIMIT=30*1024*1024;
@@ -805,7 +805,7 @@ async function stopRecording(options){
     setBar('stopped');
     if(interrupted)hint('录音被中断（'+interrupted+'），已保存录到的 '+fmt(persist.audio.duration)+'。');
     renderAnchors();renderTimeline();updateTimer();
-    if(env&&typeof env.onLectureCapture==='function')env.onLectureCapture({duration:persist.audio&&persist.audio.duration||0,anchors:persist.anchors.length,ref:audioRef()});
+    if(env&&typeof env.onLectureCapture==='function')env.onLectureCapture({duration:persist.audio&&persist.audio.duration||0,anchors:persist.anchors.length,ref:studyMediaKey(persist.audio)});
     if(env&&env.flush)env.flush();
     if(!background)notify('录音完成：'+fmt(persist.audio.duration)+' · '+persist.anchors.length+' 个锚点。');
     else notify('录音已在后台结束并保存：'+fmt(persist.audio.duration)+'。');
@@ -1185,19 +1185,24 @@ async function addPptxSlides(buffer,label,room){
   const take=result.images.slice(0,Math.max(0,room));
   for(let i=0;i<take.length;i++){
     const slide=await storeSlideImage(take[i],base+' · 第'+(i+1)+'页',result.width,result.height);
+    slide.studyText=result.texts[i]||'';
     persist.slides.push(slide);
   }
   return {added:take.length,total:result.images.length,skippedPages:result.warnings&&result.warnings.length||0};
 }
 function finishImport(added,firstError,skippedPages){
-  renderSlides();renderTimeline();
-  env.scheduleSave();
   if(!added){
     const message='PPT 导入失败：'+(firstError||'没有可识别的文件');
     hint(message);notify(message);reportError(message);
     return;
   }
-  if(env&&typeof env.onLectureMaterial==='function')env.onLectureMaterial({count:added,skippedPages});
+  const slides=persist.slides.slice(-added);
+  const first=slides[0];
+  const group=Date.now().toString(36)+'-'+first.id;
+  for(const slide of slides)slide.group=group;
+  renderSlides();renderTimeline();
+  env.scheduleSave();
+  if(env&&typeof env.onLectureMaterial==='function')env.onLectureMaterial({count:added,group,ref:studyMediaKey(first),name:first.name,index:persist.slides.length-added+1});
   notify('已导入 '+added+' 张 PPT 页面'+(skippedPages?'（有 '+skippedPages+' 页无法渲染）':'')+'。录音中点「📌 标记锚点」即可关联当前页。');
 }
 function refreshSlideDialog(slide){
@@ -1338,11 +1343,16 @@ export function lectureSeekRecent(anchor){
   ensureUI();
   const value=Number(anchor.value);
   if(anchor.kind==='page'&&Number.isFinite(value)){
-    curSlide=clampSlide(Math.max(0,Math.round(value)-1));
-    renderSlideStage(false);
+    const from=Math.max(0,Math.round(value)-1);
+    let index=anchor.ref ? persist.slides.findIndex(slide=>studyMediaKey(slide)===anchor.ref) : from;
+    if(index<0&&anchor.group)index=persist.slides.findIndex(slide=>slide.group===anchor.group);
+    if(index<0||index>=persist.slides.length)return false;
+    curSlide=index;
+    renderSlideStage(true);
     return true;
   }
   if(anchor.kind==='time'&&Number.isFinite(value)&&hasAudio()){
+    if(anchor.ref&&studyMediaKey(persist.audio)!==anchor.ref)return false;
     void seekTo(Math.max(0,value),false);
     return true;
   }
@@ -1388,7 +1398,9 @@ export function lectureSanitize(data){
       width:Math.max(1,Math.min(4096,Number(s.width||s.w)||SLIDE_MAX_W)),
       height:Math.max(1,Math.min(4096,Number(s.height||s.h)||768)),
       anchorTime:typeof s.anchorTime==='number'&&isFinite(s.anchorTime)?Math.round(s.anchorTime*10)/10:null,
-      createdAt:Number(s.createdAt)||Date.now()
+      createdAt:Number(s.createdAt)||Date.now(),
+      ...(typeof s.studyText==='string'&&s.studyText?{studyText:s.studyText.slice(0,2400)}:{}),
+      ...(typeof s.group==='string'&&s.group?{group:s.group.slice(0,80)}:{})
     })):[];
   const notes=Array.isArray(d.notes)?d.notes
     .filter(n=>n&&typeof n.pos==='number'&&isFinite(n.pos)&&n.pos>=0&&typeof n.time==='number'&&isFinite(n.time)&&n.time>=0)

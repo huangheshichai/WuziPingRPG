@@ -39,12 +39,17 @@ export function sanitizeRecent(raw){
   if(typeof rawPayload.label==='string')payload.label=text(rawPayload.label,120);
   if(rawPayload.slideIndex!=null)payload.slideIndex=integer(rawPayload.slideIndex,0,100000);
   if(typeof rawPayload.uri==='string')payload.uri=text(rawPayload.uri,500);
+  if(typeof rawPayload.title==='string')payload.title=text(rawPayload.title,160);
+  if(typeof rawPayload.ref==='string')payload.ref=text(rawPayload.ref,200);
+  if(typeof rawPayload.group==='string')payload.group=text(rawPayload.group,80);
+  if(typeof rawPayload.textPath==='string')payload.textPath=text(rawPayload.textPath,200);
   return {
     id:text(value.id,520)||source+':'+(path||uri),
     source,format,path,uri,title,
     size:integer(value.size,0,1024*1024*1024),
     pages:integer(value.pages,0,100000),
     openedAt,
+    ...(typeof value.courseId==='string'&&value.courseId?{courseId:text(value.courseId,48)}:{}),
     pinned:value.pinned===true,
     customTitle:value.customTitle===true,
     thumbnail:text(value.thumbnail,8192),

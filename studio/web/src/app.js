@@ -8,6 +8,9 @@ import {defaultTabState,sanitizeTabState,selectTab,openTabPage,closeTabPage,reme
 import {sanitizeRecents,upsertRecent,groupRecents,recentMeta,formatForPath,removeRecent,togglePinned,renameRecent} from './recents.js';
 import {defaultUi,sanitizeUi} from './state.js';
 import {bindAiHandle} from './ai-handle.js';
+import {bindStudyFlow} from './study-flow.js';
+import {collectStudyPassages,formatAnchorTime,LECTURE_NOTE,studyMediaKey} from './study-materials.js';
+import {countStudyReview,gradeStudyReview,queueReviewPack} from './study-review.js';
 import {EditorView,basicSetup} from 'codemirror';
 import {EditorState,Compartment} from '@codemirror/state';
 import {keymap} from '@codemirror/view';
@@ -1007,6 +1010,8 @@ const currentTab=()=>studioTabs.activeTab;
 const tabRoot=$(`recentRoot`),profileRoot=$('profileRoot'),tabbar=$('studioTabbar');
 const tabButtons=[...document.querySelectorAll('[data-studio-tab]')];
 const recentModeButtons=[...document.querySelectorAll('[data-recent-mode]')];
+let selectingRecents=false;
+const selectedRecents=new Set();
 
 function sourceForMode(mode){
   if(mode==='lecture')return 'lecture';
@@ -1030,6 +1035,7 @@ function recordRecent(entry){
     format:clean.format||formatForPath(path),
     size:clean.size||0,
     pages:clean.pages||0,
+    courseId:clean.courseId || (mode==='lecture' ? state.ui.lectureCourseId : ''),
     openedAt:Date.now(),
     payload:clean.payload||{}
   };
@@ -1037,15 +1043,23 @@ function recordRecent(entry){
   state.recents=upsertRecent(state.recents,item,item.openedAt);
   if(rootVisible&&currentTab()==='recent')renderRecents();
   scheduleSave();
+  return state.recents[0]?.id;
 }
 
 function recentTimeLabel(t){
   const d=new Date(Number(t)||0),now=new Date();
   if(d.toDateString()===now.toDateString())return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
-  return (d.getMonth()+1)+'/'+d.getDate();
+  now.setDate(now.getDate()-1);
+  if(d.toDateString()===now.toDateString())return '昨天';
+  return String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 
 function openRecent(item){
+  if(item?.path&&state.files.some(file=>file.path===item.path)){
+    enterHomeMode(item.path===LECTURE_NOTE?'lecture':item.format==='note'?'notepad':'python',{originTab:currentTab()});
+    switchFile(item.path);
+    return;
+  }
   if(item&&(item.source==='photo'||item.source==='scan')){
     enterHomeMode(item.source,{originTab:currentTab(),payload:item.payload});
     return;
@@ -1053,19 +1067,109 @@ function openRecent(item){
   if(item&&item.source==='lecture'){
     enterHomeMode('lecture',{originTab:currentTab(),payload:item.payload});
     setTimeout(()=>{
+      if(rootVisible||workspaceMode!=='lecture')return;
       if(item.payload&&item.payload.kind==='page')setLectureTab('slides');
       if(item.payload&&item.payload.kind==='time')setLectureTab('timeline');
       if(!lectureSeekRecent(item.payload))notify('已打开上课模块，但没有找到对应页面或录音时间点。');
     },fxEnabled()?330:70);
     return;
   }
-  if(item&&item.path&&state.files.some(file=>file.path===item.path)){
-    enterHomeMode(item.format==='note'?'notepad':'python',{originTab:currentTab()});
-    switchFile(item.path);
-    return;
-  }
   notify('这条材料需要在对应模块里打开；索引已保留。');
 }
+
+function exportStudyText(name,text,mime='text/plain'){
+  if(native)send('export',{id:'study-'+Date.now(),path:name,text,encoding:'UTF-8'});
+  else downloadText(name,text,mime);
+}
+
+function nextStudyNotePath(title){
+  const name=title.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,90);
+  let path='学习笔记/'+name+'.md';
+  for(let n=2;state.files.some(file=>file.path===path);n++)path='学习笔记/'+name+'-'+n+'.md';
+  return path;
+}
+
+function saveStudyNote(text,material=null){
+  const value=String(text||'').trim();
+  if(!value){studyFlow.message('请输入笔记正文。');return '';}
+  if(value.length>MAX_FILE||state.files.length>=160){studyFlow.message('工作区空间不足，请先整理文件。');return '';}
+  const path=nextStudyNotePath(material?.title||'材料整理');
+  const saved=makeFile(path,value);
+  state.files.push(saved);
+  const id=recordRecent({path,title:path.split('/').pop(),source:'import',format:'note',courseId:material?.courseId});
+  changed();
+  studyFlow.message('已保存到「最近」和工作区。');
+  return id;
+}
+
+function followStudySource(source,close){
+  if(source.kind==='para'){
+    const file=state.files.find(entry=>entry.path===source.path);
+    if(!file){studyFlow.message('原笔记已移除。');return;}
+    const index=file.text.slice(source.value,source.value+source.quote.length)===source.quote
+      ? source.value : file.text.indexOf(source.quote);
+    if(index<0){studyFlow.message('原段落已编辑。上面保留了生成时引用的文字。');return;}
+    const guard=canLeaveMode({recording:workspaceMode==='lecture'&&lectureBusy(),running:!!worker,to:'notepad'});
+    if(!guard.ok){studyFlow.message('请先结束正在进行的录音或运行。');return;}
+    close();
+    enterHomeMode(source.path===LECTURE_NOTE?'lecture':'notepad');
+    switchFile(source.path);
+    if(source.path===LECTURE_NOTE)setLectureTab('notes');
+    view.dispatch({selection:{anchor:index,head:index+source.quote.length},scrollIntoView:true});
+    return;
+  }
+  const lecture=lectureSerialize();
+  const exists=source.kind==='page'
+    ? lecture.slides.some(slide=>studyMediaKey(slide)===source.ref)
+    : studyMediaKey(lecture.audio)===source.ref;
+  if(!exists){studyFlow.message('原录音或 PPT 页面已从课堂工作区移除。');return;}
+  const guard=canLeaveMode({recording:workspaceMode==='lecture'&&lectureBusy(),running:!!worker,to:'lecture'});
+  if(!guard.ok){studyFlow.message('请先结束正在进行的录音或运行。');return;}
+  close();
+  enterHomeMode('lecture');
+  setLectureTab(source.kind==='page'?'slides':'timeline');
+  lectureSeekRecent(source);
+}
+
+function addStudyPack(entries){
+  const result=queueReviewPack(state.cards,entries,Date.now());
+  if(!result.added.length){
+    studyFlow.message(result.duplicates===entries.length?'这些复习项已经在卡组中。':'卡组已满，请先整理记忆卡片。');
+    return false;
+  }
+  state.cards=result.deck;
+  scheduleSave();
+  renderWorkspaces();
+  const added=new Set(result.added);
+  requestAnimationFrame(()=>notifyUndo('已加入 '+added.size+' 项今日复习',()=>{
+    state.cards={...state.cards,cards:state.cards.cards.filter(card=>!added.has(card.id)||card.reps||card.lapses)};
+    scheduleSave();renderWorkspaces();
+  }));
+  return true;
+}
+
+const studyFlow=bindStudyFlow($('studyFlow'),{
+  recents:()=>state.recents,
+  passages:options=>collectStudyPassages({files:state.files,recents:state.recents,lecture:lectureSerialize()},options),
+  deck:()=>state.cards,
+  notify:message=>studyFlow.message(message),
+  saveNote:saveStudyNote,
+  followSource:followStudySource,
+  addPack:addStudyPack,
+  exportPack:text=>exportStudyText('天工复习包.md',text,'text/markdown'),
+  openRecents:()=>showStudioTab('recent'),
+  openCards:()=>enterHomeMode('cards'),
+  grade(id,rating){
+    const now=Date.now();
+    const result=gradeStudyReview(state.cards,state.mistakes,id,rating,now);
+    if(!result)return null;
+    state.cards=result.deck;
+    state.mistakes=result.book;
+    state.studyLog=logStudy(state.studyLog,todayStr(now),result.metric);
+    scheduleSave();renderWorkspaces();
+    return result;
+  }
+});
 
 function renderRecents(){
   const list=$('recentList'),overview=$('recentOverview');
@@ -1076,7 +1180,10 @@ function renderRecents(){
   const query=String(($('recentSearch')&&$('recentSearch').value)||'').trim().toLowerCase();
   const filtered=query?state.recents.filter(item=>(item.title+' '+item.path).toLowerCase().includes(query)):state.recents;
   const groups=groupRecents(filtered,recentMode);
-  if(overview)overview.textContent=state.recents.length?'本机最近 '+state.recents.length+' 条，正文不会写入工作区 JSON':'打开、保存和导入的材料会出现在这里';
+  if(overview)overview.textContent=state.recents.length?state.recents.length+' 份材料':'';
+  const select=$('recentSelect'),batch=$('recentPack');
+  if(select){select.disabled=!state.recents.length;select.textContent=selectingRecents?'完成':'选择';select.setAttribute('aria-pressed',String(selectingRecents));}
+  if(batch){batch.hidden=!selectingRecents;batch.disabled=!selectedRecents.size;batch.textContent=selectedRecents.size?'生成复习包 · '+selectedRecents.size+' 份':'生成复习包';}
   list.replaceChildren();
   if(!groups.length){
     const empty=query?emptyState('⌕','没有找到','换个关键词，或清空搜索后再试。',{label:'清空搜索',onClick:()=>{const input=$('recentSearch');if(input){input.value='';renderRecents();input.focus();}}}):emptyState('◷','还没有最近文件','打开或导入一份材料后，会按时间、来源和格式整理。',{label:'去首页',onClick:()=>showStudioTab('home')});
@@ -1084,19 +1191,30 @@ function renderRecents(){
   }
   for(const group of groups){
     const box=document.createElement('section');box.className='recent-group';
-    const title=document.createElement('h2');title.textContent=group.title;box.append(title);
+    const title=document.createElement('h2');title.textContent=group.title;
+    const count=document.createElement('small');count.textContent=group.items.length+' 项';title.append(count);box.append(title);
     for(const item of group.items){
       const row=document.createElement('div');row.className='recent-row'+(item.pinned?' pinned':'');row.dataset.id=item.id;
       const main=document.createElement('button');main.type='button';main.className='recent-main';
       const thumb=document.createElement('span');thumb.className='recent-thumb';
       if(item.thumbnail&&/^(data:image\/|blob:)/i.test(item.thumbnail)){const img=document.createElement('img');img.alt='';img.src=item.thumbnail;thumb.append(img);}
-      else thumb.textContent=(item.format==='slides'?'PPT':item.format==='image'?'IMG':item.format==='audio'?'AUD':item.format==='note'?'TXT':'DOC');
+      else thumb.textContent=(item.format==='slides'?'PPT':item.format==='image'?'IMG':item.format==='audio'?'AUD':item.format==='note'?'TXT':/\.pdf($|[?#])/i.test(item.path||item.payload.title||item.title)?'PDF':'DOC');
+      thumb.dataset.format=thumb.textContent.toLowerCase();
       const copy=document.createElement('span');copy.className='recent-copy';
       const name=document.createElement('strong');name.textContent=item.title;
       const meta=document.createElement('small');meta.textContent=recentMeta(item);
       copy.append(name,meta);
       const time=document.createElement('span');time.className='recent-time';time.textContent=recentTimeLabel(item.openedAt);
-      main.append(thumb,copy,time);main.onclick=()=>openRecent(item);
+      main.append(thumb,copy,time);
+      if(selectingRecents){
+        main.setAttribute('aria-pressed',String(selectedRecents.has(item.id)));
+        main.onclick=()=>{
+          if(selectedRecents.has(item.id))selectedRecents.delete(item.id);
+          else selectedRecents.add(item.id);
+          renderRecents();
+          [...list.querySelectorAll('.recent-row')].find(node=>node.dataset.id===item.id)?.querySelector('button').focus({preventScroll:true});
+        };
+      }else main.onclick=()=>openRecent(item);
       const menu=document.createElement('button');menu.type='button';menu.className='recent-menu';menu.textContent='⋯';menu.setAttribute('aria-label','更多操作');
       menu.onclick=event=>{
         event.stopPropagation();
@@ -1104,9 +1222,15 @@ function renderRecents(){
         for(const open of list.querySelectorAll('.recent-actions'))open.remove();
         const actions=document.createElement('div');actions.className='recent-actions';
         const add=(label,fn)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=e=>{e.stopPropagation();fn();};actions.append(button);};
+        add('整理材料',()=>{actions.remove();studyFlow.openAssistant([item.id]);});
+        add('生成复习包',()=>{actions.remove();studyFlow.openPack([item.id]);});
         add(item.pinned?'取消固定':'固定',()=>{state.recents=togglePinned(state.recents,item.id);renderRecents();scheduleSave();});
         add('重命名',()=>{const title=window.prompt('新的名称',item.title);if(title){state.recents=renameRecent(state.recents,item.id,title);renderRecents();scheduleSave();}});
-        add('导出',()=>downloadText(item.title+'.recent.json',JSON.stringify(item,null,2),'application/json'));
+        add('导出',()=>{
+          const file=state.files.find(entry=>entry.path===item.path);
+          if(file)exportStudyText(file.path.split('/').pop(),file.text);
+          else exportStudyText('天工材料索引.json',JSON.stringify(item,null,2),'application/json');
+        });
         add('信息',()=>notify(recentMeta(item)+' · '+(item.path||item.uri)));
         add('删除',()=>{if(window.confirm('从最近记录中删除《'+item.title+'》？原文件不会被删除。')){state.recents=removeRecent(state.recents,item.id);renderRecents();scheduleSave();}});
         row.append(actions);
@@ -1115,7 +1239,8 @@ function renderRecents(){
           document.addEventListener('pointerdown',outside,true);
         },0);
       };
-      row.append(main,menu);
+      row.append(main);
+      if(!selectingRecents)row.append(menu);
       box.append(row);
     }
     list.append(box);
@@ -1127,7 +1252,7 @@ function renderProfile(){
   try{sum=buildOverview(state,Date.now());}catch(e){}
   const values={
     profileStreak:sum.streak||0,
-    profileFocus:(sum.week||[]).reduce((total,day)=>total+(Number(day.focus)||0),0),
+    profileFocus:(sum.week||[]).reduce((total,day)=>total+(Number(day.focus)||0),0)+' 段',
     profileCards:sum.cards&&sum.cards.total||0,
     profileMistakes:sum.mistakes&&sum.mistakes.total||0
   };
@@ -1153,18 +1278,29 @@ function activeRootScroll(){
   return $(deskKind==='code'?'codeDesk':'studyDesk');
 }
 
+function openCourseForStudy(course){
+  if(course)state.ui=sanitizeUi({...state.ui,lectureCourseId:String(course.id)});
+  enterHomeMode('lecture');
+}
+
 function captureTabScroll(){
+  if(!rootVisible)return;
   const node=activeRootScroll();
   if(node)studioTabs=rememberTabScroll(studioTabs,node.scrollTop,studioTabs.activeTab);
 }
 
 function syncTabbar(){
-  for(const button of tabButtons)button.setAttribute('aria-selected',button.dataset.studioTab===studioTabs.activeTab?'true':'false');
+  for(const button of tabButtons){
+    const selected=button.dataset.studioTab===studioTabs.activeTab;
+    button.setAttribute('aria-selected',String(selected));
+    button.tabIndex=selected?0:-1;
+  }
 }
 
 function showStudioTab(tab,{focus=false,restoreCatalog=false}={}){
   if(!['recent','home','profile'].includes(tab))tab='home';
   captureTabScroll();
+  if(tab!=='recent'&&currentTab()==='recent'){selectingRecents=false;selectedRecents.clear();}
   studioTabs=selectTab(studioTabs,tab);
   state.ui=sanitizeUi({...state.ui,tabs:studioTabs,activeTab:tab,recentMode});
   rootVisible=true;
@@ -1313,7 +1449,10 @@ function renderWorkspaces() {
     },
     importCodeFile:()=>{if(enterCodeDeskEditor())$('openFile').click();}
   });
-  renderStudyDesk(studyBody,{state,openMode:enterHomeMode,runStudyAction:runPlanAction,
+  renderStudyDesk(studyBody,{state,openMode:enterHomeMode,openCourse:openCourseForStudy,
+    openReview:studyFlow.openReview,review:countStudyReview(state.cards,Date.now()),openAssistant:()=>studyFlow.openAssistant(),
+    resume:state.recents.find(item=>item.path?state.files.some(file=>file.path===item.path):item.source==='lecture'||item.source==='scan'||item.source==='photo'),
+    openRecent,openCatalog:()=>showDesk('catalog'),
     labProgress:state.pythonLabs,openLab:openPythonLab,
     weekboard:{
       state,open:state.ui.timetableOpen,weekOffset:homeWeekOffset,
@@ -1326,7 +1465,7 @@ function renderWorkspaces() {
         else homeWeekOffset+=delta;
         renderWorkspaces();
       },
-      onOpenCourse(){enterHomeMode('schedule');},
+      onOpenCourse:openCourseForStudy,
       onEdit(id){
         enterHomeMode('schedule');
         setTimeout(()=>{
@@ -1483,6 +1622,7 @@ function backContext(){
 function applyBackDecision(decision,{openDialog=null,escape=false}={}){
   switch(decision.action){
     case BACK.DIALOG:
+      if(openDialog===studyFlow.dialog)return studyFlow.back();
       if(openDialog)openDialog.close('cancel');
       return true;
     case BACK.CATALOG:
@@ -1815,18 +1955,27 @@ function nativeReturned(id,meta={}){
   lastOpened=id;selectedMode=id;
   const hasOutput=!!(meta&&(meta.uri||meta.path||meta.title));
   if(!hasOutput)return;
+  const uri=String(meta.uri||meta.path||'module:'+id);
+  const title=String(meta.title||meta.path||'').split('/').pop() || (id==='photo'?'修图材料':'扫描文档');
+  let textPath=state.recents.find(item=>item.source===id&&item.uri===uri)?.payload?.textPath || '';
+  if(id==='scan'&&typeof meta.text==='string'&&meta.text.trim()&&!state.files.some(file=>file.path===textPath)){
+    if(state.files.length<160){
+      textPath=nextStudyNotePath(title.replace(/\.pdf$/i,'')+' 识别原文');
+      state.files.push(makeFile(textPath,meta.text.trim().slice(0,24000)));
+    }else notify('工作区已满，扫描文件仍在，可在扫描结果中查看文字。');
+  }
   recordRecent({
-    source:id,uri:'module:'+id,mode:id,
-    title:hasOutput?String(meta.title||meta.path||'').split('/').pop():id==='photo'?'修图材料':'扫描文档',
+    source:id,uri,mode:id,title,
     format:id==='photo'?'image':'document',
     size:Number(meta&&meta.size)||0,
     pages:Number(meta&&meta.pages)||0,
-    payload:{uri:String(meta&&(meta.uri||meta.path)||'module:'+id),title:String(meta&&meta.title||'')}
+    payload:{uri,title,textPath}
   });
   catalogFocus?.focus({preventScroll:true});
 }
 function enterHomeMode(mode,{originTab=currentTab(),payload={}}={}){
   if(!ready||(mode!=='game'&&!KNOWN_MODES.includes(mode)))return;
+  captureTabScroll();
   moduleOwnerTab=originTab;
   if (landing.dataset.surface === 'catalog') catalogScrollTop = catalogScroll.scrollTop;
   if(isNativeModule(mode)){openNativeModule(mode,originTab,payload);return;}
@@ -1849,7 +1998,7 @@ on('aiSettingsToggle',()=>{const panel=$('aiPanel');setAISettings(!(panel&&panel
 aiHandleApi=bindAiHandle($('aiEdgeHandle'),{
   getRatio:()=>state.ui.aiHandle.yRatio,
   setRatio:value=>{state.ui=sanitizeUi({...state.ui,aiHandle:{...state.ui.aiHandle,yRatio:value}});scheduleSave();},
-  onOpen:()=>{if(rootVisible&&currentTab()==='home')enterHomeMode('ai',{originTab:'home'});}
+  onOpen:()=>{if(rootVisible&&currentTab()==='home')studyFlow.openAssistant();}
 });
 syncAiHandle();
 for(const button of tabButtons){
@@ -1872,6 +2021,16 @@ for(const button of tabButtons){
     scheduleSave();
   };
 }
+tabbar.addEventListener('keydown',event=>{
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+  const index=tabButtons.indexOf(event.target);
+  if(index<0)return;
+  event.preventDefault();
+  const target=event.key==='Home'?tabButtons[0]:event.key==='End'?tabButtons[tabButtons.length-1]
+    :tabButtons[(index+(event.key==='ArrowRight'?1:-1)+tabButtons.length)%tabButtons.length];
+  showStudioTab(target.dataset.studioTab);
+  target.focus();
+});
 for(const button of recentModeButtons){
   button.onclick=()=>{
     recentMode=button.dataset.recentMode;
@@ -1880,13 +2039,32 @@ for(const button of recentModeButtons){
   };
 }
 {const input=$('recentSearch');if(input)input.oninput=debounce(renderRecents,80);}
+on('recentSelect',()=>{
+  selectingRecents=!selectingRecents;
+  selectedRecents.clear();renderRecents();
+});
+on('recentPack',()=>studyFlow.openPack([...selectedRecents]));
+on('recentImport',()=>{
+  enterHomeMode('notepad',{originTab:'recent'});
+  $('openFile').click();
+});
+on('lectureStudyOpen',()=>{
+  const ids=state.recents.filter(item=>item.source==='lecture'&&(
+    item.path===LECTURE_NOTE||(state.ui.lectureCourseId
+      ?item.courseId===state.ui.lectureCourseId:!item.courseId))).map(item=>item.id);
+  studyFlow.openAssistant(ids);
+});
 for(const button of document.querySelectorAll('[data-profile-action]')){
   button.onclick=()=>{
     const action=button.dataset.profileAction;
     if(action==='home'){
       applyHomeSettings();$('homeSettingsDialog').showModal();
-    }else if(action==='appearance'||action==='study'){
+    }else if(action==='appearance'){
       $('settingsDialog').showModal();
+    }else if(action==='study'){
+      enterHomeMode('schedule');
+    }else if(action==='assistant'){
+      studyFlow.openAssistant();
     }else if(action==='privacy'){
       applySettings();$('settingsDialog').showModal();
     }else if(action==='about'){
@@ -1933,8 +2111,11 @@ initLecture({
     changed();
     return name;
   },
-  onLectureCapture:info=>recordRecent({source:'lecture',uri:'lecture-recording:'+Date.now(),mode:'lecture',title:'课堂录音 '+fmtMin(Math.round((info.duration||0)/60)),format:'audio',payload:{kind:'time',value:Math.round((info.duration||0)*10)/10,label:(info.anchors||0)+' 个锚点'}}),
-  onLectureMaterial:info=>recordRecent({source:'lecture',uri:'lecture-slides:'+Date.now(),mode:'lecture',title:'课堂 PPT',format:'slides',pages:info.count||0,payload:{kind:'page',value:1,label:'PPT 第 1 页'}}),
+  onLectureCapture:info=>recordRecent({source:'lecture',uri:'lecture-recording:'+(info.ref||Date.now()),mode:'lecture',
+    title:(state.schedule.courses.find(course=>String(course.id)===state.ui.lectureCourseId)?.name||'课堂')+'录音 · '+formatAnchorTime(info.duration||0),
+    format:'audio',payload:{kind:'time',value:0,ref:info.ref,label:(info.anchors||0)+' 个锚点'}}),
+  onLectureMaterial:info=>recordRecent({source:'lecture',uri:'lecture-slides:'+info.group,mode:'lecture',
+    title:info.name||'课堂 PPT',format:'slides',pages:info.count||0,payload:{kind:'page',group:info.group,ref:info.ref,value:info.index,label:'PPT'}}),
   activePath:()=>state.active,
   view:()=>view,
   editorState:path=>editorStates.get(path)||null,

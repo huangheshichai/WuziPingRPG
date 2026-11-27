@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
 
 module.exports = async function checkWorkspacePages(page) {
   const viewport = page.viewportSize();
@@ -70,7 +72,10 @@ module.exports = async function checkWorkspacePages(page) {
   }
   await waitForPage(0);
   await page.locator('#deskSettings').click();
-  assert.match(await page.locator('#studioVersion').innerText(), /^0[.]5[.][0-9]+$/);
+  const gradle = readFileSync(join(__dirname,'..','..','studio','build.gradle'),'utf8');
+  const version = gradle.match(/versionName\s+'([^']+)'/);
+  assert(version, 'Studio version must be declared in Gradle');
+  assert.equal(await page.locator('#studioVersion').innerText(), version[1]);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#settingsDialog').isVisible(), false);
   return {horizontalSwipe: true, verticalScroll: true, settingsVersion: true};

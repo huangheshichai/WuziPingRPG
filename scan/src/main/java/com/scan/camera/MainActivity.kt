@@ -115,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     private var shutterSound: MediaActionSound? = null
     @Volatile private var pendingCaptureFile: File? = null
     private var lastOcrText: String? = null
+    private var lastOcrOutputPath = ""
     private var lastOutputPath = ""
     private var lastOutputTitle = ""
     private var lastOutputSize = 0L
@@ -1138,6 +1139,7 @@ class MainActivity : AppCompatActivity() {
         lastOutputSize = result.size
         lastOutputPages = pages.size
         lastOcrText = result.text.ifBlank { null }
+        lastOcrOutputPath = lastOutputPath
         val details = buildString {
             if (colorCopy) appendLine(getString(R.string.pdf_color_note))
             append("已保存到：\n${result.location}")
@@ -1194,7 +1196,8 @@ class MainActivity : AppCompatActivity() {
                 .putExtra("moduleUri", lastOutputPath)
                 .putExtra("moduleTitle", lastOutputTitle)
                 .putExtra("moduleSize", lastOutputSize)
-                .putExtra("modulePages", lastOutputPages))
+                .putExtra("modulePages", lastOutputPages)
+                .putExtra("moduleText", if (lastOcrOutputPath == lastOutputPath) lastOcrText?.take(24000) else null))
         }
         finish()
     }

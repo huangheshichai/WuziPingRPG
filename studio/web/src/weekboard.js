@@ -90,7 +90,8 @@ export function renderWeekBoard(container,{
   toggle.type='button';
   toggle.setAttribute('aria-expanded',open?'true':'false');
   toggle.setAttribute('aria-controls','weekBoardBody');
-  toggle.append(el(doc,'strong','','本周课表'),el(doc,'small','','第 '+model.week+' 周 · '+(model.status.now?model.status.now.name:model.status.next?'下一节 '+model.status.next.course.name:'暂无课程')));
+  const count=model.days.reduce((total,day)=>total+day.courses.length,0);
+  toggle.append(el(doc,'strong','','本周课表'),el(doc,'small','','第 '+model.week+' 周 · '+count+' 节'));
   const arrow=el(doc,'button','weekboard-arrow',open?'⌃':'⌄');
   arrow.type='button';
   arrow.setAttribute('aria-label',open?'收起本周课表':'展开本周课表');
@@ -145,8 +146,9 @@ export function renderWeekBoard(container,{
         block.type='button';
         block.style.gridColumn=String(col+2);block.style.gridRow=String(row+2);
         block.style.setProperty('--course-color',['#e05545','#f6a13c','#c7a24b','#4f8f7b','#2fd4bf','#5b8cff','#8a6fc0','#ff5dc8'][course.color]||'#4f8f7b');
-        block.setAttribute('aria-label',day.name+' '+WEEKBOARD_LABELS[row]+' '+course.name+(course.place?' '+course.place:''));
-        block.append(el(doc,'small','',WEEKBOARD_LABELS[row]),el(doc,'strong','',course.name),el(doc,'span','',course.place||course.teacher||''));
+        const startTime=fmtMin(course.minute);
+        block.setAttribute('aria-label',day.name+' '+startTime+' '+course.name+(course.place?' '+course.place:''));
+        block.append(el(doc,'small','',startTime),el(doc,'strong','',course.name),el(doc,'span','',course.place||course.teacher||''));
         block.onclick=()=>{
           const detail=el(doc,'div','weekboard-detail');
           detail.setAttribute('role','region');
@@ -154,7 +156,7 @@ export function renderWeekBoard(container,{
           detail.append(el(doc,'strong','',course.name),el(doc,'span','',fmtMin(minuteOf(course))+' · '+(course.place||'地点待定')+' · '+(course.teacher||'教师待定')));
           if(course.note)detail.append(el(doc,'small','',course.note));
           const actions=el(doc,'div','weekboard-detail-actions');
-          const dayBtn=el(doc,'button','','查看当天');dayBtn.type='button';dayBtn.onclick=()=>onOpenCourse&&onOpenCourse(day.day);
+          const dayBtn=el(doc,'button','','进入上课');dayBtn.type='button';dayBtn.onclick=()=>onOpenCourse&&onOpenCourse(course);
           const editBtn=el(doc,'button','primary','编辑课表');editBtn.type='button';editBtn.onclick=()=>onEdit&&onEdit(course.id);
           if(activeDetailCleanup){activeDetailCleanup();activeDetailCleanup=null;}
           const close=el(doc,'button','weekboard-detail-close','✕');

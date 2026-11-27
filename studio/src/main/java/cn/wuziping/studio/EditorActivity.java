@@ -792,6 +792,10 @@ public final class EditorActivity extends Activity {
                 put(openedModuleMeta,"title",data.getStringExtra("moduleTitle"));
                 put(openedModuleMeta,"size",data.getLongExtra("moduleSize",0));
                 put(openedModuleMeta,"pages",data.getIntExtra("modulePages",0));
+                if("scan".equals(openedModule)){
+                    String text=data.getStringExtra("moduleText");
+                    if(text!=null&&!text.isEmpty())put(openedModuleMeta,"text",text.substring(0,Math.min(24000,text.length())));
+                }
             }
             return;
         }
@@ -818,7 +822,26 @@ public final class EditorActivity extends Activity {
     private void backupGame()throws IOException{if(!gameSave.getBaseFile().exists()&&!new File(gameSave.getBaseFile().getPath()+".bak").exists())return;try(InputStream in=gameSave.openRead()){atomic(new AtomicFile(new File(getFilesDir(),"journey-backup-"+System.currentTimeMillis()+".wzpsave")),TextFiles.read(in,8*1024*1024));}}
     private static void atomic(AtomicFile file,byte[] bytes)throws IOException{FileOutputStream out=null;try{out=file.startWrite();out.write(bytes);file.finishWrite(out);}catch(IOException e){if(out!=null)file.failWrite(out);throw e;}}
     private void backup(File source,String prefix,String suffix)throws IOException{if(!source.exists())return;try(InputStream in=new FileInputStream(source)){atomic(new AtomicFile(new File(getFilesDir(),prefix+System.currentTimeMillis()+suffix)),TextFiles.read(in,32*1024*1024));}}
-    @Override protected void onResume(){super.onResume();exitRequested=false;ui.removeCallbacks(exitWatchdog);if(web!=null){JSONObject o=message("gameState");put(o,"exists",gameSave.getBaseFile().exists()||new File(gameSave.getBaseFile().getPath()+".bak").exists());event(o);if(openedModule!=null){JSONObject back=message("moduleReturned");put(back,"id",openedModule);if(openedModuleMeta!=null){put(back,"uri",openedModuleMeta.optString("uri",""));put(back,"path",openedModuleMeta.optString("path",""));put(back,"title",openedModuleMeta.optString("title",""));put(back,"size",openedModuleMeta.optLong("size",0));put(back,"pages",openedModuleMeta.optInt("pages",0));}openedModule=null;openedModuleMeta=null;event(back);}}}
+    @Override protected void onResume(){
+        super.onResume();
+        exitRequested=false;
+        ui.removeCallbacks(exitWatchdog);
+        if(web==null)return;
+        JSONObject game=message("gameState");
+        put(game,"exists",gameSave.getBaseFile().exists()||new File(gameSave.getBaseFile().getPath()+".bak").exists());
+        event(game);
+        if(openedModule==null)return;
+        JSONObject back=message("moduleReturned");
+        put(back,"id",openedModule);
+        if(openedModuleMeta!=null){
+            for(String field:new String[]{"uri","path","title","text"})put(back,field,openedModuleMeta.optString(field,""));
+            put(back,"size",openedModuleMeta.optLong("size",0));
+            put(back,"pages",openedModuleMeta.optInt("pages",0));
+        }
+        openedModule=null;
+        openedModuleMeta=null;
+        event(back);
+    }
     @Override protected void onPause(){
         if(tts!=null&&ttsCurrentId.length()>0)pauseTts(ttsCurrentId);
         if(web!=null){

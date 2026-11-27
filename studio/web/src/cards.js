@@ -5,6 +5,8 @@
  *  - 其余：reps+1；interval 依次 1天、3天、之后 round(interval*ease)；ease 按评分微调
  * 到期队列：due<=now 的卡，按 due 升序。 */
 
+import {studyReference} from './study-materials.js';
+
 export const DAY=86400000;
 export const MIN_EASE=1.3, MAX_EASE=2.8;
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
@@ -15,6 +17,7 @@ export function cardSanitize(raw,fallbackId){
   const front=typeof r.front==='string'?r.front.slice(0,500):'';
   const back=typeof r.back==='string'?r.back.slice(0,1000):'';
   if(!front.trim()||!back.trim())return null;
+  const source=studyReference(r.study?.source);
   return {
     id:Math.max(1,Math.floor(num(r.id,fallbackId))),
     front,back,
@@ -22,7 +25,8 @@ export function cardSanitize(raw,fallbackId){
     interval:clamp(Math.round(num(r.interval,0)),0,3650),
     reps:clamp(Math.round(num(r.reps,0)),0,9999),
     due:Math.max(0,num(r.due,0)),
-    lapses:clamp(Math.round(num(r.lapses,0)),0,9999)
+    lapses:clamp(Math.round(num(r.lapses,0)),0,9999),
+    ...(source?{study:{kind:r.study.kind==='question'?'question':'card',source}}:{})
   };
 }
 
@@ -38,11 +42,11 @@ export function deckSanitize(raw){
   return {nextId,cards};
 }
 
-export function addCard(deck,front,back,now){
+export function addCard(deck,front,back,now,study){
   const d=deckSanitize(deck);
   const f=String(front||'').trim().slice(0,500), b=String(back||'').trim().slice(0,1000);
   if(!f||!b)return {deck:d,ok:false};
-  const card={id:d.nextId,front:f,back:b,ease:2.5,interval:0,reps:0,due:now||0,lapses:0};
+  const card=cardSanitize({id:d.nextId,front:f,back:b,due:now||0,study},d.nextId);
   return {deck:{nextId:d.nextId+1,cards:[...d.cards,card]},ok:true,card};
 }
 

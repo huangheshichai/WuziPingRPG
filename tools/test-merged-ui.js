@@ -296,8 +296,9 @@ async function browserCheck(root) {
     const mobilePages = await require('./tests/workspace-pages.cjs')(page);
     const navigation = await checkHomeNavigation(page);
     await checkFallbackCatalog(browser, url);
+    const studyLoop = await require('./tests/study-loop.cjs')(browser,url);
     if (errors.length) throw new Error(errors.join('\n'));
-    return { cards, browser: true, draft, pythonOutput, mistakeReview, pythonLabs, workspaceWheel, mobilePages, navigation, catalogWithoutWebGL: true, consoleErrors: errors, android_device_tested: false };
+    return { cards, browser: true, draft, pythonOutput, mistakeReview, pythonLabs, workspaceWheel, mobilePages, navigation, studyLoop, catalogWithoutWebGL: true, consoleErrors: errors, android_device_tested: false };
   } finally {
     await browser.close();
   }
